@@ -491,7 +491,7 @@ impl CardCntr {
             debug!(numid = ?elem_id.numid());
 
             self.entries
-                .retain(|(elem_info, _)| match_elem_id(elem_info, elem_id));
+                .retain(|(elem_info, _)| !match_elem_id(elem_info, elem_id));
             return Ok(());
         }
 
