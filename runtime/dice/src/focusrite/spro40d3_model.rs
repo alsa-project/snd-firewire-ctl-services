@@ -51,7 +51,7 @@ impl MixerCtls {
         Ok(())
     }
 
-    fn load(&mut self, card_cntr: &mut CardCntr) -> Result<Vec<ElemId>, Error> {
+    fn load(&mut self, card_cntr: &mut CardCntr) -> Result<(), Error> {
         let elem_id = ElemId::new_by_name(ElemIfaceType::Mixer, 0, 0, MIXER_SRC_GAIN_NAME, 0);
         card_cntr.add_int_elems(
             &elem_id,
@@ -62,7 +62,9 @@ impl MixerCtls {
             MIX_COUNT,
             Some(&Into::<Vec<u32>>::into(Self::COEF_TLV)),
             true,
-        )
+        )?;
+
+        Ok(())
     }
 
     fn read(&self, elem_id: &ElemId, elem_value: &ElemValue) -> Result<bool, Error> {
@@ -133,9 +135,7 @@ impl RouterCtls {
         Ok(())
     }
 
-    fn load(&mut self, card_cntr: &mut CardCntr) -> Result<Vec<ElemId>, Error> {
-        let mut notified_elem_id_list = Vec::new();
-
+    fn load(&mut self, card_cntr: &mut CardCntr) -> Result<(), Error> {
         let elem_id = ElemId::new_by_name(ElemIfaceType::Mixer, 0, 0, ROUTER_OUT_SRC_NAME, 0);
         let supported_source_labels = vec![
             "None",
@@ -194,42 +194,36 @@ impl RouterCtls {
             "Mixer-15",
             "Mixer-16",
         ];
-        card_cntr
-            .add_enum_elems(
-                &elem_id,
-                1,
-                OUTPUT_COUNT,
-                &supported_source_labels,
-                None,
-                true,
-            )
-            .map(|mut elem_id_list| notified_elem_id_list.append(&mut elem_id_list))?;
+        card_cntr.add_enum_elems(
+            &elem_id,
+            1,
+            OUTPUT_COUNT,
+            &supported_source_labels,
+            None,
+            true,
+        )?;
 
         let elem_id = ElemId::new_by_name(ElemIfaceType::Mixer, 0, 0, ROUTER_MIXER_SRC_NAME, 0);
-        card_cntr
-            .add_enum_elems(
-                &elem_id,
-                1,
-                CHANNEL_COUNT,
-                &supported_source_labels[..39], // all, except the mixes
-                None,
-                true,
-            )
-            .map(|mut elem_id_list| notified_elem_id_list.append(&mut elem_id_list))?;
+        card_cntr.add_enum_elems(
+            &elem_id,
+            1,
+            CHANNEL_COUNT,
+            &supported_source_labels[..39], // all, except the mixes
+            None,
+            true,
+        )?;
 
         let elem_id = ElemId::new_by_name(ElemIfaceType::Mixer, 0, 0, ROUTER_METER_SRC_NAME, 0);
-        card_cntr
-            .add_enum_elems(
-                &elem_id,
-                1,
-                MASTER_METER_COUNT,
-                &supported_source_labels,
-                None,
-                true,
-            )
-            .map(|mut elem_id_list| notified_elem_id_list.append(&mut elem_id_list))?;
+        card_cntr.add_enum_elems(
+            &elem_id,
+            1,
+            MASTER_METER_COUNT,
+            &supported_source_labels,
+            None,
+            true,
+        )?;
 
-        Ok(notified_elem_id_list)
+        Ok(())
     }
 
     fn read(&self, elem_id: &ElemId, elem_value: &ElemValue) -> Result<bool, Error> {
@@ -381,18 +375,16 @@ impl OutGroupCtl {
             .map(|mut elem_id_list| notified_elem_id_list.append(&mut elem_id_list))?;
 
         let elem_id = ElemId::new_by_name(ElemIfaceType::Card, 0, 0, VOL_NAME, 0);
-        card_cntr
-            .add_int_elems(
-                &elem_id,
-                1,
-                Self::LEVEL_MIN,
-                Self::LEVEL_MAX,
-                Self::LEVEL_STEP,
-                10,
-                None,
-                true,
-            )
-            .map(|mut elem_id_list| notified_elem_id_list.append(&mut elem_id_list))?;
+        card_cntr.add_int_elems(
+            &elem_id,
+            1,
+            Self::LEVEL_MIN,
+            Self::LEVEL_MAX,
+            Self::LEVEL_STEP,
+            10,
+            None,
+            true,
+        )?;
 
         let elem_id = ElemId::new_by_name(ElemIfaceType::Card, 0, 0, VOL_MUTE_NAME, 0);
         card_cntr.add_bool_elems(&elem_id, 1, 10, true)?;
@@ -661,13 +653,9 @@ impl CtlModel<(SndDice, FwNode)> for SPro40D3Model {
 
         self.common_ctl.load(card_cntr)?;
 
-        self.mixer_ctls
-            .load(card_cntr)
-            .map(|mut elem_id_list| notified_elem_id_list.append(&mut elem_id_list))?;
+        self.mixer_ctls.load(card_cntr)?;
 
-        self.router_ctls
-            .load(card_cntr)
-            .map(|mut elem_id_list| notified_elem_id_list.append(&mut elem_id_list))?;
+        self.router_ctls.load(card_cntr)?;
 
         self.meter_ctls
             .load(card_cntr)
