@@ -107,6 +107,11 @@ fn serialize_route(from: u32, to: u32, raw: &mut [u8]) {
     serialize_u32(&val, raw)
 }
 
+fn serialize_route_hi(from: u32, to: u32, raw: &mut [u8]) {
+    // ADAT 5 to 8 is invalid in the high rate table, so use NONE instead
+    serialize_route(if (15..19).contains(&from) { 0 } else { from }, to, raw);
+}
+
 fn serialize_routing_low_rate(
     router_out_src: &[u32],
     router_mixer_src: &[u32],
@@ -176,7 +181,7 @@ fn serialize_routing_high_rate(
 
     // to stream, fixed
     for i in 0..14 {
-        serialize_route(
+        serialize_route_hi(
             1 + i as u32,
             STREAM + i as u32,
             &mut frame[20 + i * 4..][..4],
@@ -185,34 +190,34 @@ fn serialize_routing_high_rate(
 
     // to outputs
     for i in 0..5 {
-        serialize_route(
+        serialize_route_hi(
             router_out_src[i * 2],
             ANALOG + 8 - i as u32 * 2,
             &mut frame[76 + i * 8..][..4],
         );
-        serialize_route(
+        serialize_route_hi(
             router_out_src[1 + i * 2],
             ANALOG + 9 - i as u32 * 2,
             &mut frame[80 + i * 8..][..4],
         );
     }
-    serialize_route(router_out_src[10], SPDIF, &mut frame[116..120]);
-    serialize_route(router_out_src[11], SPDIF + 1, &mut frame[120..124]);
+    serialize_route_hi(router_out_src[10], SPDIF, &mut frame[116..120]);
+    serialize_route_hi(router_out_src[11], SPDIF + 1, &mut frame[120..124]);
 
     for i in 0..4 {
-        serialize_route(
+        serialize_route_hi(
             router_out_src[12 + i],
             ADAT + i as u32,
             &mut frame[124 + i * 4..][..4],
         );
     }
     // loopback
-    serialize_route(router_out_src[20], STREAM + 14, &mut frame[140..144]);
-    serialize_route(router_out_src[21], STREAM + 15, &mut frame[144..148]);
+    serialize_route_hi(router_out_src[20], STREAM + 14, &mut frame[140..144]);
+    serialize_route_hi(router_out_src[21], STREAM + 15, &mut frame[144..148]);
 
     // to mixer
     for i in 0..18 {
-        serialize_route(
+        serialize_route_hi(
             router_mixer_src[i],
             MIXER + i as u32,
             &mut frame[148 + i * 4..][..4],
@@ -220,8 +225,8 @@ fn serialize_routing_high_rate(
     }
 
     // master meter
-    serialize_route(router_meter_src[0], 0x0, &mut frame[220..224]);
-    serialize_route(router_meter_src[1], 0x0, &mut frame[224..228]);
+    serialize_route_hi(router_meter_src[0], 0x0, &mut frame[220..224]);
+    serialize_route_hi(router_meter_src[1], 0x0, &mut frame[224..228]);
 }
 
 impl SPro40D3Protocol {
@@ -781,9 +786,9 @@ mod test {
             0x00, 0x00, 0x00, 0x00,
             0x00, 0x00, 0x00, 0x00,
             0x00, 0x00, 0x00, 0x00,
-            0x00, 0x08, 0x04, 0x00,
 
             // to stream
+            0x00, 0x08, 0x04, 0x00,
             0x00, 0x08, 0x14, 0x01,
             0x00, 0x08, 0x24, 0x02,
             0x00, 0x08, 0x34, 0x03,
@@ -892,9 +897,9 @@ mod test {
             0x00, 0x00, 0x00, 0x00,
             0x00, 0x00, 0x00, 0x00,
             0x00, 0x01, 0x00, 0x00,
-            0x00, 0x08, 0x04, 0x00,
 
             // to stream
+            0x00, 0x08, 0x04, 0x00,
             0x00, 0x08, 0x14, 0x01,
             0x00, 0x08, 0x24, 0x02,
             0x00, 0x08, 0x34, 0x03,
