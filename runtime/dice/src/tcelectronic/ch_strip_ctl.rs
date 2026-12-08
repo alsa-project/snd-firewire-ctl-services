@@ -275,7 +275,7 @@ where
         // For equalizers.
         let elem_id = ElemId::new_by_name(ElemIfaceType::Mixer, 0, 0, EQ_ENABLE_NAME, 0);
         card_cntr
-            .add_bool_elems(&elem_id, 1, channels, true)
+            .add_bool_elems(&elem_id, 4, channels, true)
             .map(|mut elem_id_list| self.elem_id_list.append(&mut elem_id_list))?;
 
         let elem_id = ElemId::new_by_name(ElemIfaceType::Mixer, 0, 0, EQ_BANDWIDTH_NAME, 0);
