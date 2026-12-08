@@ -166,12 +166,8 @@ where
     U: Debug + Clone + AsRef<[ChStripState]> + AsMut<[ChStripState]>,
 {
     pub fn are_bypassed(&self) -> bool {
-        self.segment
-            .data
-            .as_ref()
-            .iter()
-            .find(|s| s.bypass)
-            .is_some()
+        // Callers skip ch-strip meter FireWire reads when every strip is bypassed.
+        self.segment.data.as_ref().iter().all(|s| s.bypass)
     }
 
     pub fn cache(&mut self, req: &FwReq, node: &FwNode, timeout_ms: u32) -> Result<(), Error> {
