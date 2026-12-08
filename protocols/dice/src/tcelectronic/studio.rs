@@ -1886,14 +1886,41 @@ pub struct StudioChStripMeters(pub [ChStripMeter; STUDIO_CH_STRIP_COUNT]);
 impl TcKonnektSegmentSerdes<StudioChStripMeters> for Studiok48Protocol {
     const NAME: &'static str = "channel-strip-meter";
     const OFFSET: usize = 0x217c;
+    // Studio K48 packs meters contiguously per stereo pair (offsets 0,28,60,88),
+    // unlike Shell's inter-pair pad formula. Payload ends at 116; SIZE keeps the
+    // historical +8 segment length (4 trailing pad bytes). Confirmed vs live dumps.
     const SIZE: usize = ChStripMeter::SIZE * STUDIO_CH_STRIP_COUNT + 8;
 
     fn serialize(params: &StudioChStripMeters, raw: &mut [u8]) -> Result<(), String> {
-        serialize_ch_strip_meters(&params.0, raw)
+        let need = ChStripMeter::SIZE * STUDIO_CH_STRIP_COUNT + 8;
+        assert!(raw.len() >= need);
+        params.0.iter().enumerate().try_for_each(|(i, m)| {
+            let pos = (i / 2) * 4 + i * ChStripMeter::SIZE;
+            let r = &mut raw[pos..(pos + ChStripMeter::SIZE)];
+            serialize_i32(&m.input, &mut r[..4]);
+            serialize_i32(&m.limit, &mut r[4..8]);
+            serialize_i32(&m.output, &mut r[8..12]);
+            serialize_i32(&m.gains[0], &mut r[20..24]);
+            serialize_i32(&m.gains[1], &mut r[16..20]);
+            serialize_i32(&m.gains[2], &mut r[12..16]);
+            Ok(())
+        })
     }
 
     fn deserialize(params: &mut StudioChStripMeters, raw: &[u8]) -> Result<(), String> {
-        deserialize_ch_strip_meters(&mut params.0, raw)
+        let need = ChStripMeter::SIZE * STUDIO_CH_STRIP_COUNT + 8;
+        assert!(raw.len() >= need);
+        params.0.iter_mut().enumerate().try_for_each(|(i, m)| {
+            let pos = (i / 2) * 4 + i * ChStripMeter::SIZE;
+            let r = &raw[pos..(pos + ChStripMeter::SIZE)];
+            deserialize_i32(&mut m.input, &r[..4]);
+            deserialize_i32(&mut m.limit, &r[4..8]);
+            deserialize_i32(&mut m.output, &r[8..12]);
+            deserialize_i32(&mut m.gains[0], &r[20..24]);
+            deserialize_i32(&mut m.gains[1], &r[16..20]);
+            deserialize_i32(&mut m.gains[2], &r[12..16]);
+            Ok(())
+        })
     }
 }
 
