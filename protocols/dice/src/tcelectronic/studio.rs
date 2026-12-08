@@ -2110,6 +2110,51 @@ mod test {
     }
 
     #[test]
+    fn studio_ch_strip_meters_pack_at_pair_offsets() {
+        // Live Studio packing: strips at 0,28,60,88 — not Shell's 0,32,60,92.
+        let mut meters = StudioChStripMeters::default();
+        for (i, m) in meters.0.iter_mut().enumerate() {
+            let base = -100 * (i as i32 + 1);
+            m.input = base;
+            m.limit = base - 1;
+            m.output = base - 2;
+            m.gains = [base - 3, base - 4, base - 5];
+        }
+
+        let mut raw = vec![0u8; segment_size::<StudioChStripMeters>()];
+        segment_serialize(&meters, &mut raw);
+
+        const STUDIO_OFFSETS: [usize; 4] = [0, 28, 60, 88];
+        for (i, &pos) in STUDIO_OFFSETS.iter().enumerate() {
+            let mut input = 0i32;
+            deserialize_i32(&mut input, &raw[pos..pos + 4]);
+            assert_eq!(
+                input,
+                -100 * (i as i32 + 1),
+                "strip {} at studio offset {}",
+                i,
+                pos
+            );
+        }
+
+        // Shell pads before odd strips; those offsets must not be strip inputs.
+        for &pos in &[32usize, 92] {
+            let mut word = 0i32;
+            deserialize_i32(&mut word, &raw[pos..pos + 4]);
+            assert!(
+                ![-100, -200, -300, -400].contains(&word),
+                "Shell offset {} unexpectedly holds strip input {}",
+                pos,
+                word
+            );
+        }
+
+        let mut decoded = StudioChStripMeters::default();
+        segment_deserialize(&mut decoded, &raw);
+        assert_eq!(meters, decoded);
+    }
+
+    #[test]
     fn studio_segment_roundtrip_ch_strip_default() {
         assert_segment_roundtrip::<StudioChStripStates>(&StudioChStripStates::default());
     }
