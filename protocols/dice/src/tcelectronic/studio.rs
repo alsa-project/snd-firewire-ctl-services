@@ -1847,11 +1847,23 @@ impl TcKonnektSegmentSerdes<StudioReverbMeter> for Studiok48Protocol {
     const SIZE: usize = ReverbMeter::SIZE;
 
     fn serialize(params: &StudioReverbMeter, raw: &mut [u8]) -> Result<(), String> {
-        serialize_reverb_meter(&params.0, raw)
+        // Studio K48 stores input levels before output levels. The generic
+        // ReverbMeter serde assumes the opposite order (shell models).
+        let meter = &params.0;
+        serialize_i32(&meter.inputs[0], &mut raw[..4]);
+        serialize_i32(&meter.inputs[1], &mut raw[4..8]);
+        serialize_i32(&meter.outputs[0], &mut raw[8..12]);
+        serialize_i32(&meter.outputs[1], &mut raw[12..16]);
+        Ok(())
     }
 
     fn deserialize(params: &mut StudioReverbMeter, raw: &[u8]) -> Result<(), String> {
-        deserialize_reverb_meter(&mut params.0, raw)
+        let meter = &mut params.0;
+        deserialize_i32(&mut meter.inputs[0], &raw[..4]);
+        deserialize_i32(&mut meter.inputs[1], &raw[4..8]);
+        deserialize_i32(&mut meter.outputs[0], &raw[8..12]);
+        deserialize_i32(&mut meter.outputs[1], &raw[12..16]);
+        Ok(())
     }
 }
 
@@ -2020,6 +2032,26 @@ mod test {
         state.fallback_to_master_duration = 1000;
         state.effect_button_mode = RemoteEffectButtonMode::Midi;
         assert_segment_roundtrip(&state);
+    }
+
+    #[test]
+    fn studio_reverb_meter_wire_order_inputs_then_outputs() {
+        // Live Studio K48 dump: input pair −233/−234, muted output pair −1000/−1000
+        // (Kill Wet on). The generic shell serde would swap these pairs.
+        let mut raw = vec![0u8; segment_size::<StudioReverbMeter>()];
+        serialize_i32(&-233, &mut raw[..4]);
+        serialize_i32(&-234, &mut raw[4..8]);
+        serialize_i32(&-1000, &mut raw[8..12]);
+        serialize_i32(&-1000, &mut raw[12..16]);
+
+        let mut meter = StudioReverbMeter::default();
+        segment_deserialize(&mut meter, &raw);
+        assert_eq!(meter.0.inputs, [-233, -234]);
+        assert_eq!(meter.0.outputs, [-1000, -1000]);
+
+        let mut again = vec![0u8; raw.len()];
+        segment_serialize(&meter, &mut again);
+        assert_eq!(raw, again);
     }
 
     #[test]
