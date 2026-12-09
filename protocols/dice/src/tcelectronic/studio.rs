@@ -246,6 +246,10 @@ pub type Studiok48HwStateSegment = TcKonnektSegment<StudioHwState>;
 // NOTE: Segment for meter of remote controller. 0x204c..0x205b (4 quads).
 
 /// Segment for meter of mixer. 0x20b8..0x2137 (32 quads).
+///
+/// Wire layout: 1 reserved quad, then 24 mixer-source levels, 2 main outs, 4 aux
+/// outs (30 payload quads + 1 trailing pad). Do not map the reserved word as
+/// `src_inputs[0]`.
 pub type Studiok48MixerMeterSegment = TcKonnektSegment<StudioMixerMeter>;
 
 // NOTE: Segment for inidentified meter. 0x2138..0x2163 (11 quads).
@@ -309,9 +313,11 @@ impl Default for NominalSignalLevel {
     }
 }
 
+/// Wire order for the line-in sensitivity segment: −10 dBV (Consumer) at 0,
+/// +4 dBu (Professional) at 1.
 const NOMINAL_LEVELS: &[NominalSignalLevel] = &[
-    NominalSignalLevel::Professional,
     NominalSignalLevel::Consumer,
+    NominalSignalLevel::Professional,
 ];
 
 const NOMINAL_LEVEL_LABEL: &str = "nominal level";
@@ -1731,8 +1737,9 @@ impl TcKonnektSegmentSerdes<StudioHwState> for Studiok48Protocol {
                 let pos = 4 * i;
                 serialize_analog_jack_state(state, &mut raw[pos..(pos + 4)])
             })?;
-        serialize_bool(&params.hp_state[0], &mut raw[48..56]);
-        serialize_bool(&params.hp_state[1], &mut raw[48..56]);
+        // Phone 1/2: adjacent quadlets (same as deserialize).
+        serialize_bool(&params.hp_state[0], &mut raw[48..52]);
+        serialize_bool(&params.hp_state[1], &mut raw[52..56]);
         serialize_fw_led_state(&params.firewire_led, &mut raw[56..60])?;
         serialize_bool(&params.valid_master_level, &mut raw[60..64]);
         Ok(())
@@ -1784,12 +1791,18 @@ pub struct StudioMixerMeter {
     pub aux_outputs: [i32; 4],
 }
 
+/// Leading reserved quads before src_inputs / outs on the mixer-meter wire.
+const STUDIO_MIXER_METER_RESERVED_QUADS: usize = 1;
+
 impl TcKonnektSegmentSerdes<StudioMixerMeter> for Studiok48Protocol {
     const NAME: &'static str = "mixer-meter";
     const OFFSET: usize = 0x20b8;
     const SIZE: usize = 128;
 
     fn serialize(params: &StudioMixerMeter, raw: &mut [u8]) -> Result<(), String> {
+        for i in 0..STUDIO_MIXER_METER_RESERVED_QUADS {
+            serialize_i32(&0, &mut raw[(i * 4)..(i * 4 + 4)]);
+        }
         params
             .src_inputs
             .iter()
@@ -1797,7 +1810,7 @@ impl TcKonnektSegmentSerdes<StudioMixerMeter> for Studiok48Protocol {
             .chain(&params.aux_outputs)
             .enumerate()
             .for_each(|(i, level)| {
-                let pos = i * 4;
+                let pos = (i + STUDIO_MIXER_METER_RESERVED_QUADS) * 4;
                 serialize_i32(level, &mut raw[pos..(pos + 4)])
             });
 
@@ -1812,7 +1825,7 @@ impl TcKonnektSegmentSerdes<StudioMixerMeter> for Studiok48Protocol {
             .chain(&mut params.aux_outputs)
             .enumerate()
             .for_each(|(i, level)| {
-                let pos = i * 4;
+                let pos = (i + STUDIO_MIXER_METER_RESERVED_QUADS) * 4;
                 deserialize_i32(level, &raw[pos..(pos + 4)])
             });
 
@@ -1824,17 +1837,34 @@ impl TcKonnektSegmentSerdes<StudioMixerMeter> for Studiok48Protocol {
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
 pub struct StudioReverbMeter(pub ReverbMeter);
 
+/// Studio K48 reverb meters are inputs then outputs (Shell helper is the reverse).
+fn serialize_studio_reverb_meter(meter: &ReverbMeter, raw: &mut [u8]) -> Result<(), String> {
+    serialize_i32(&meter.inputs[0], &mut raw[..4]);
+    serialize_i32(&meter.inputs[1], &mut raw[4..8]);
+    serialize_i32(&meter.outputs[0], &mut raw[8..12]);
+    serialize_i32(&meter.outputs[1], &mut raw[12..16]);
+    Ok(())
+}
+
+fn deserialize_studio_reverb_meter(meter: &mut ReverbMeter, raw: &[u8]) -> Result<(), String> {
+    deserialize_i32(&mut meter.inputs[0], &raw[..4]);
+    deserialize_i32(&mut meter.inputs[1], &raw[4..8]);
+    deserialize_i32(&mut meter.outputs[0], &raw[8..12]);
+    deserialize_i32(&mut meter.outputs[1], &raw[12..16]);
+    Ok(())
+}
+
 impl TcKonnektSegmentSerdes<StudioReverbMeter> for Studiok48Protocol {
     const NAME: &'static str = "reverb-meter";
     const OFFSET: usize = 0x2164;
     const SIZE: usize = ReverbMeter::SIZE;
 
     fn serialize(params: &StudioReverbMeter, raw: &mut [u8]) -> Result<(), String> {
-        serialize_reverb_meter(&params.0, raw)
+        serialize_studio_reverb_meter(&params.0, raw)
     }
 
     fn deserialize(params: &mut StudioReverbMeter, raw: &[u8]) -> Result<(), String> {
-        deserialize_reverb_meter(&mut params.0, raw)
+        deserialize_studio_reverb_meter(&mut params.0, raw)
     }
 }
 
@@ -1854,17 +1884,57 @@ impl AsMut<ReverbMeter> for StudioReverbMeter {
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
 pub struct StudioChStripMeters(pub [ChStripMeter; STUDIO_CH_STRIP_COUNT]);
 
+/// Studio K48 packs strip meters per stereo pair at offsets 0,28,60,88 (not the
+/// Shell pad formula). Payload ends at 116; segment SIZE keeps +8 trailing pad.
+fn serialize_studio_ch_strip_meters(
+    meters: &[ChStripMeter; STUDIO_CH_STRIP_COUNT],
+    raw: &mut [u8],
+) -> Result<(), String> {
+    let need = ChStripMeter::SIZE * STUDIO_CH_STRIP_COUNT + 8;
+    assert!(raw.len() >= need);
+    meters.iter().enumerate().try_for_each(|(i, m)| {
+        let pos = (i / 2) * 4 + i * ChStripMeter::SIZE;
+        let r = &mut raw[pos..(pos + ChStripMeter::SIZE)];
+        serialize_i32(&m.input, &mut r[..4]);
+        serialize_i32(&m.limit, &mut r[4..8]);
+        serialize_i32(&m.output, &mut r[8..12]);
+        serialize_i32(&m.gains[0], &mut r[20..24]);
+        serialize_i32(&m.gains[1], &mut r[16..20]);
+        serialize_i32(&m.gains[2], &mut r[12..16]);
+        Ok(())
+    })
+}
+
+fn deserialize_studio_ch_strip_meters(
+    meters: &mut [ChStripMeter; STUDIO_CH_STRIP_COUNT],
+    raw: &[u8],
+) -> Result<(), String> {
+    let need = ChStripMeter::SIZE * STUDIO_CH_STRIP_COUNT + 8;
+    assert!(raw.len() >= need);
+    meters.iter_mut().enumerate().try_for_each(|(i, m)| {
+        let pos = (i / 2) * 4 + i * ChStripMeter::SIZE;
+        let r = &raw[pos..(pos + ChStripMeter::SIZE)];
+        deserialize_i32(&mut m.input, &r[..4]);
+        deserialize_i32(&mut m.limit, &r[4..8]);
+        deserialize_i32(&mut m.output, &r[8..12]);
+        deserialize_i32(&mut m.gains[0], &r[20..24]);
+        deserialize_i32(&mut m.gains[1], &r[16..20]);
+        deserialize_i32(&mut m.gains[2], &r[12..16]);
+        Ok(())
+    })
+}
+
 impl TcKonnektSegmentSerdes<StudioChStripMeters> for Studiok48Protocol {
     const NAME: &'static str = "channel-strip-meter";
     const OFFSET: usize = 0x217c;
     const SIZE: usize = ChStripMeter::SIZE * STUDIO_CH_STRIP_COUNT + 8;
 
     fn serialize(params: &StudioChStripMeters, raw: &mut [u8]) -> Result<(), String> {
-        serialize_ch_strip_meters(&params.0, raw)
+        serialize_studio_ch_strip_meters(&params.0, raw)
     }
 
     fn deserialize(params: &mut StudioChStripMeters, raw: &[u8]) -> Result<(), String> {
-        deserialize_ch_strip_meters(&mut params.0, raw)
+        deserialize_studio_ch_strip_meters(&mut params.0, raw)
     }
 }
 
@@ -1927,6 +1997,42 @@ mod test {
     const MIXER_OUT_VOL_MIN: i32 = -1000;
     const MIXER_OUT_VOL_MAX: i32 = 0;
 
+    /// Consumer (−10 dBV) is wire position 0; Professional (+4 dBu) is 1.
+    #[test]
+    fn studio_line_in_sensitivity_wire_order_is_consumer_first() {
+        let mut raw = [0u8; 4];
+        serialize_nominal_level(&NominalSignalLevel::Consumer, &mut raw).unwrap();
+        assert_eq!(raw, [0, 0, 0, 0]);
+        serialize_nominal_level(&NominalSignalLevel::Professional, &mut raw).unwrap();
+        assert_eq!(raw, [0, 0, 0, 1]);
+
+        let mut level = NominalSignalLevel::Professional;
+        deserialize_nominal_level(&mut level, &[0, 0, 0, 0]).unwrap();
+        assert_eq!(level, NominalSignalLevel::Consumer);
+        deserialize_nominal_level(&mut level, &[0, 0, 0, 1]).unwrap();
+        assert_eq!(level, NominalSignalLevel::Professional);
+
+        // Every pair of the segment follows the same order.
+        let mut segment = vec![0u8; segment_size::<StudioLineOutLevel>()];
+        segment_serialize(&StudioLineOutLevel::default(), &mut segment);
+        for offset in [4, 8, 12, 16] {
+            assert_eq!(&segment[offset..offset + 4], &[0, 0, 0, 1]);
+        }
+    }
+
+    #[test]
+    fn studio_segment_roundtrip_hw_state_hp_independent() {
+        // Phone 1 inserted / Phone 2 empty must survive write-back (LED / hw-state).
+        let mut state = StudioHwState::default();
+        state.hp_state = [true, false];
+        state.valid_master_level = true;
+        state.analog_jack_states[0] = StudioAnalogJackState::FrontInserted;
+        state.analog_jack_states[4] = StudioAnalogJackState::RearSelected;
+        assert_segment_roundtrip(&state);
+        state.hp_state = [false, true];
+        assert_segment_roundtrip(&state);
+    }
+
     #[test]
     fn studio_segment_roundtrip_mixer_default() {
         assert_segment_roundtrip::<StudioMixerState>(&StudioMixerState::default());
@@ -1969,8 +2075,94 @@ mod test {
     }
 
     #[test]
+    fn studio_reverb_meter_wire_order_inputs_then_outputs() {
+        // Studio wire order is inputs then outputs.
+        let mut raw = vec![0u8; segment_size::<StudioReverbMeter>()];
+        serialize_i32(&-233, &mut raw[..4]);
+        serialize_i32(&-234, &mut raw[4..8]);
+        serialize_i32(&-1000, &mut raw[8..12]);
+        serialize_i32(&-1000, &mut raw[12..16]);
+
+        let mut meter = StudioReverbMeter::default();
+        segment_deserialize(&mut meter, &raw);
+        assert_eq!(meter.0.inputs, [-233, -234]);
+        assert_eq!(meter.0.outputs, [-1000, -1000]);
+
+        let mut again = vec![0u8; raw.len()];
+        segment_serialize(&meter, &mut again);
+        assert_eq!(raw, again);
+    }
+
+    #[test]
+    fn studio_segment_roundtrip_mixer_meter_skips_leading_reserved() {
+        let mut state = StudioMixerMeter::default();
+        state.src_inputs[0] = -100;
+        state.src_inputs[11] = -200;
+        state.src_inputs[23] = -300;
+        state.mixer_outputs = [-400, -500];
+        state.aux_outputs = [-600, -700, -800, -900];
+        assert_segment_roundtrip(&state);
+
+        let mut raw = vec![0u8; segment_size::<StudioMixerMeter>()];
+        // Reserved leading quad (= 0), then payload.
+        raw[0..4].copy_from_slice(&0i32.to_be_bytes());
+        raw[4..8].copy_from_slice(&(-100i32).to_be_bytes());
+        raw[8..12].copy_from_slice(&(-999i32).to_be_bytes());
+        let mut decoded = StudioMixerMeter::default();
+        segment_deserialize(&mut decoded, &raw);
+        // Reserved quad must not decode as src_inputs[0].
+        assert_eq!(decoded.src_inputs[0], -100);
+        assert_eq!(decoded.src_inputs[1], -999);
+    }
+
+    #[test]
     fn studio_segment_roundtrip_reverb_default() {
         assert_segment_roundtrip::<StudioReverbState>(&StudioReverbState::default());
+    }
+
+    #[test]
+    fn studio_ch_strip_meters_pack_at_pair_offsets() {
+        // Studio pair packing: 0,28,60,88 — not Shell's 0,32,60,92.
+        let mut meters = StudioChStripMeters::default();
+        for (i, m) in meters.0.iter_mut().enumerate() {
+            let base = -100 * (i as i32 + 1);
+            m.input = base;
+            m.limit = base - 1;
+            m.output = base - 2;
+            m.gains = [base - 3, base - 4, base - 5];
+        }
+
+        let mut raw = vec![0u8; segment_size::<StudioChStripMeters>()];
+        segment_serialize(&meters, &mut raw);
+
+        const STUDIO_OFFSETS: [usize; 4] = [0, 28, 60, 88];
+        for (i, &pos) in STUDIO_OFFSETS.iter().enumerate() {
+            let mut input = 0i32;
+            deserialize_i32(&mut input, &raw[pos..pos + 4]);
+            assert_eq!(
+                input,
+                -100 * (i as i32 + 1),
+                "strip {} at studio offset {}",
+                i,
+                pos
+            );
+        }
+
+        // Shell odd-strip starts must not hold Studio strip inputs.
+        for &pos in &[32usize, 92] {
+            let mut word = 0i32;
+            deserialize_i32(&mut word, &raw[pos..pos + 4]);
+            assert!(
+                ![-100, -200, -300, -400].contains(&word),
+                "offset {} unexpectedly holds strip input {}",
+                pos,
+                word
+            );
+        }
+
+        let mut decoded = StudioChStripMeters::default();
+        segment_deserialize(&mut decoded, &raw);
+        assert_eq!(meters, decoded);
     }
 
     #[test]
