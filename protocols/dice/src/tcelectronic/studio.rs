@@ -309,9 +309,11 @@ impl Default for NominalSignalLevel {
     }
 }
 
+/// Wire order for the line-in sensitivity segment: −10 dBV (Consumer) at 0,
+/// +4 dBu (Professional) at 1.
 const NOMINAL_LEVELS: &[NominalSignalLevel] = &[
-    NominalSignalLevel::Professional,
     NominalSignalLevel::Consumer,
+    NominalSignalLevel::Professional,
 ];
 
 const NOMINAL_LEVEL_LABEL: &str = "nominal level";
@@ -1927,6 +1929,29 @@ mod test {
     /// Protocol-valid level range for mixer output pairs (dB × 10).
     const MIXER_OUT_VOL_MIN: i32 = -1000;
     const MIXER_OUT_VOL_MAX: i32 = 0;
+
+    /// Consumer (−10 dBV) is wire position 0; Professional (+4 dBu) is 1.
+    #[test]
+    fn studio_line_in_sensitivity_wire_order_is_consumer_first() {
+        let mut raw = [0u8; 4];
+        serialize_nominal_level(&NominalSignalLevel::Consumer, &mut raw).unwrap();
+        assert_eq!(raw, [0, 0, 0, 0]);
+        serialize_nominal_level(&NominalSignalLevel::Professional, &mut raw).unwrap();
+        assert_eq!(raw, [0, 0, 0, 1]);
+
+        let mut level = NominalSignalLevel::Professional;
+        deserialize_nominal_level(&mut level, &[0, 0, 0, 0]).unwrap();
+        assert_eq!(level, NominalSignalLevel::Consumer);
+        deserialize_nominal_level(&mut level, &[0, 0, 0, 1]).unwrap();
+        assert_eq!(level, NominalSignalLevel::Professional);
+
+        // Every pair of the segment follows the same order.
+        let mut segment = vec![0u8; segment_size::<StudioLineOutLevel>()];
+        segment_serialize(&StudioLineOutLevel::default(), &mut segment);
+        for offset in [4, 8, 12, 16] {
+            assert_eq!(&segment[offset..offset + 4], &[0, 0, 0, 1]);
+        }
+    }
 
     #[test]
     fn studio_segment_roundtrip_hw_state_hp_independent() {
