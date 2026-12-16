@@ -1884,17 +1884,57 @@ impl AsMut<ReverbMeter> for StudioReverbMeter {
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
 pub struct StudioChStripMeters(pub [ChStripMeter; STUDIO_CH_STRIP_COUNT]);
 
+/// Studio K48 packs strip meters per stereo pair at offsets 0,28,60,88 (not the
+/// Shell pad formula). Payload ends at 116; segment SIZE keeps +8 trailing pad.
+fn serialize_studio_ch_strip_meters(
+    meters: &[ChStripMeter; STUDIO_CH_STRIP_COUNT],
+    raw: &mut [u8],
+) -> Result<(), String> {
+    let need = ChStripMeter::SIZE * STUDIO_CH_STRIP_COUNT + 8;
+    assert!(raw.len() >= need);
+    meters.iter().enumerate().try_for_each(|(i, m)| {
+        let pos = (i / 2) * 4 + i * ChStripMeter::SIZE;
+        let r = &mut raw[pos..(pos + ChStripMeter::SIZE)];
+        serialize_i32(&m.input, &mut r[..4]);
+        serialize_i32(&m.limit, &mut r[4..8]);
+        serialize_i32(&m.output, &mut r[8..12]);
+        serialize_i32(&m.gains[0], &mut r[20..24]);
+        serialize_i32(&m.gains[1], &mut r[16..20]);
+        serialize_i32(&m.gains[2], &mut r[12..16]);
+        Ok(())
+    })
+}
+
+fn deserialize_studio_ch_strip_meters(
+    meters: &mut [ChStripMeter; STUDIO_CH_STRIP_COUNT],
+    raw: &[u8],
+) -> Result<(), String> {
+    let need = ChStripMeter::SIZE * STUDIO_CH_STRIP_COUNT + 8;
+    assert!(raw.len() >= need);
+    meters.iter_mut().enumerate().try_for_each(|(i, m)| {
+        let pos = (i / 2) * 4 + i * ChStripMeter::SIZE;
+        let r = &raw[pos..(pos + ChStripMeter::SIZE)];
+        deserialize_i32(&mut m.input, &r[..4]);
+        deserialize_i32(&mut m.limit, &r[4..8]);
+        deserialize_i32(&mut m.output, &r[8..12]);
+        deserialize_i32(&mut m.gains[0], &r[20..24]);
+        deserialize_i32(&mut m.gains[1], &r[16..20]);
+        deserialize_i32(&mut m.gains[2], &r[12..16]);
+        Ok(())
+    })
+}
+
 impl TcKonnektSegmentSerdes<StudioChStripMeters> for Studiok48Protocol {
     const NAME: &'static str = "channel-strip-meter";
     const OFFSET: usize = 0x217c;
     const SIZE: usize = ChStripMeter::SIZE * STUDIO_CH_STRIP_COUNT + 8;
 
     fn serialize(params: &StudioChStripMeters, raw: &mut [u8]) -> Result<(), String> {
-        serialize_ch_strip_meters(&params.0, raw)
+        serialize_studio_ch_strip_meters(&params.0, raw)
     }
 
     fn deserialize(params: &mut StudioChStripMeters, raw: &[u8]) -> Result<(), String> {
-        deserialize_ch_strip_meters(&mut params.0, raw)
+        deserialize_studio_ch_strip_meters(&mut params.0, raw)
     }
 }
 
@@ -2078,6 +2118,51 @@ mod test {
     #[test]
     fn studio_segment_roundtrip_reverb_default() {
         assert_segment_roundtrip::<StudioReverbState>(&StudioReverbState::default());
+    }
+
+    #[test]
+    fn studio_ch_strip_meters_pack_at_pair_offsets() {
+        // Studio pair packing: 0,28,60,88 — not Shell's 0,32,60,92.
+        let mut meters = StudioChStripMeters::default();
+        for (i, m) in meters.0.iter_mut().enumerate() {
+            let base = -100 * (i as i32 + 1);
+            m.input = base;
+            m.limit = base - 1;
+            m.output = base - 2;
+            m.gains = [base - 3, base - 4, base - 5];
+        }
+
+        let mut raw = vec![0u8; segment_size::<StudioChStripMeters>()];
+        segment_serialize(&meters, &mut raw);
+
+        const STUDIO_OFFSETS: [usize; 4] = [0, 28, 60, 88];
+        for (i, &pos) in STUDIO_OFFSETS.iter().enumerate() {
+            let mut input = 0i32;
+            deserialize_i32(&mut input, &raw[pos..pos + 4]);
+            assert_eq!(
+                input,
+                -100 * (i as i32 + 1),
+                "strip {} at studio offset {}",
+                i,
+                pos
+            );
+        }
+
+        // Shell odd-strip starts must not hold Studio strip inputs.
+        for &pos in &[32usize, 92] {
+            let mut word = 0i32;
+            deserialize_i32(&mut word, &raw[pos..pos + 4]);
+            assert!(
+                ![-100, -200, -300, -400].contains(&word),
+                "offset {} unexpectedly holds strip input {}",
+                pos,
+                word
+            );
+        }
+
+        let mut decoded = StudioChStripMeters::default();
+        segment_deserialize(&mut decoded, &raw);
+        assert_eq!(meters, decoded);
     }
 
     #[test]
