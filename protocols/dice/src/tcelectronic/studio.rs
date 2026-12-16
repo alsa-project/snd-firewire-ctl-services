@@ -1837,17 +1837,34 @@ impl TcKonnektSegmentSerdes<StudioMixerMeter> for Studiok48Protocol {
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
 pub struct StudioReverbMeter(pub ReverbMeter);
 
+/// Studio K48 reverb meters are inputs then outputs (Shell helper is the reverse).
+fn serialize_studio_reverb_meter(meter: &ReverbMeter, raw: &mut [u8]) -> Result<(), String> {
+    serialize_i32(&meter.inputs[0], &mut raw[..4]);
+    serialize_i32(&meter.inputs[1], &mut raw[4..8]);
+    serialize_i32(&meter.outputs[0], &mut raw[8..12]);
+    serialize_i32(&meter.outputs[1], &mut raw[12..16]);
+    Ok(())
+}
+
+fn deserialize_studio_reverb_meter(meter: &mut ReverbMeter, raw: &[u8]) -> Result<(), String> {
+    deserialize_i32(&mut meter.inputs[0], &raw[..4]);
+    deserialize_i32(&mut meter.inputs[1], &raw[4..8]);
+    deserialize_i32(&mut meter.outputs[0], &raw[8..12]);
+    deserialize_i32(&mut meter.outputs[1], &raw[12..16]);
+    Ok(())
+}
+
 impl TcKonnektSegmentSerdes<StudioReverbMeter> for Studiok48Protocol {
     const NAME: &'static str = "reverb-meter";
     const OFFSET: usize = 0x2164;
     const SIZE: usize = ReverbMeter::SIZE;
 
     fn serialize(params: &StudioReverbMeter, raw: &mut [u8]) -> Result<(), String> {
-        serialize_reverb_meter(&params.0, raw)
+        serialize_studio_reverb_meter(&params.0, raw)
     }
 
     fn deserialize(params: &mut StudioReverbMeter, raw: &[u8]) -> Result<(), String> {
-        deserialize_reverb_meter(&mut params.0, raw)
+        deserialize_studio_reverb_meter(&mut params.0, raw)
     }
 }
 
@@ -2015,6 +2032,25 @@ mod test {
         state.fallback_to_master_duration = 1000;
         state.effect_button_mode = RemoteEffectButtonMode::Midi;
         assert_segment_roundtrip(&state);
+    }
+
+    #[test]
+    fn studio_reverb_meter_wire_order_inputs_then_outputs() {
+        // Studio wire order is inputs then outputs.
+        let mut raw = vec![0u8; segment_size::<StudioReverbMeter>()];
+        serialize_i32(&-233, &mut raw[..4]);
+        serialize_i32(&-234, &mut raw[4..8]);
+        serialize_i32(&-1000, &mut raw[8..12]);
+        serialize_i32(&-1000, &mut raw[12..16]);
+
+        let mut meter = StudioReverbMeter::default();
+        segment_deserialize(&mut meter, &raw);
+        assert_eq!(meter.0.inputs, [-233, -234]);
+        assert_eq!(meter.0.outputs, [-1000, -1000]);
+
+        let mut again = vec![0u8; raw.len()];
+        segment_serialize(&meter, &mut again);
+        assert_eq!(raw, again);
     }
 
     #[test]
