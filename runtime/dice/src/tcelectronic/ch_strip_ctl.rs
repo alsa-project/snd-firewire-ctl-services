@@ -166,12 +166,8 @@ where
     U: Debug + Clone + AsRef<[ChStripState]> + AsMut<[ChStripState]>,
 {
     pub fn are_bypassed(&self) -> bool {
-        self.segment
-            .data
-            .as_ref()
-            .iter()
-            .find(|s| s.bypass)
-            .is_some()
+        // Callers skip ch-strip meter FireWire reads when every strip is bypassed.
+        self.segment.data.as_ref().iter().all(|s| s.bypass)
     }
 
     pub fn cache(&mut self, req: &FwReq, node: &FwNode, timeout_ms: u32) -> Result<(), Error> {
@@ -275,7 +271,7 @@ where
         // For equalizers.
         let elem_id = ElemId::new_by_name(ElemIfaceType::Mixer, 0, 0, EQ_ENABLE_NAME, 0);
         card_cntr
-            .add_bool_elems(&elem_id, 1, channels, true)
+            .add_bool_elems(&elem_id, 4, channels, true)
             .map(|mut elem_id_list| self.elem_id_list.append(&mut elem_id_list))?;
 
         let elem_id = ElemId::new_by_name(ElemIfaceType::Mixer, 0, 0, EQ_BANDWIDTH_NAME, 0);
